@@ -44,7 +44,8 @@ function tokenOffsets(tokens) {
 }
 
 export default function LudoBoard({ state }) {
-  const { tokens, currentPlayer, moves, banner, status } = state;
+  const { tokens, currentPlayer, moves, selected, banner, status } = state;
+  const previews = selected == null ? moves : moves.filter((m) => m.token === selected);
   const cells = useMemo(boardCells, []);
   const offsets = tokenOffsets(tokens);
   const movable = new Set(moves.map((m) => m.token));
@@ -98,7 +99,7 @@ export default function LudoBoard({ state }) {
         })}
 
         {currentPlayer &&
-          moves.map((m) => {
+          previews.map((m) => {
             const pt = tokenPoint(currentPlayer, m.token, m.to);
             return (
               <motion.div

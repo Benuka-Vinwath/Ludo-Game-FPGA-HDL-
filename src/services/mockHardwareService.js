@@ -9,6 +9,7 @@ import {
 } from '../game/gameConstants.js';
 
 const HEARTBEAT_MS = 1000;
+const bonusRoll = (dice) => dice === 1 || dice === 6; // same rules as fpga/src/ludo_fsm.v: unlock and roll again
 
 export class MockHardwareService {
   constructor() {
@@ -112,7 +113,7 @@ export class MockHardwareService {
     this.emit({ type: 'DICE', player: s.current, value: s.dice });
     s.moves = s.tokens[s.current]
       .map((p, token) => {
-        if (p === YARD) return s.dice === 6 ? { token, to: 0 } : null;
+        if (p === YARD) return bonusRoll(s.dice) ? { token, to: 0 } : null;
         return p + s.dice <= FINISH && p !== FINISH ? { token, to: p + s.dice } : null;
       })
       .filter(Boolean);
@@ -122,7 +123,7 @@ export class MockHardwareService {
       this.emit({ type: 'STATUS', status: s.phase });
     } else {
       s.phase = 'WAIT';
-      this.later(1300, () => this.nextTurn(false));
+      this.later(1300, () => this.nextTurn(bonusRoll(s.dice)));
     }
   }
 
@@ -139,7 +140,6 @@ export class MockHardwareService {
 
     // Captures are reported once the mover's animation has landed.
     const travel = (m.to - Math.max(from, 0) + 1) * STEP_SECONDS * 1000;
-    let captured = false;
     if (m.to <= LAST_TRACK) {
       const abs = (START_INDEX[player] + m.to) % TRACK_LENGTH;
       if (!SAFE_TRACK.includes(abs)) {
@@ -148,7 +148,6 @@ export class MockHardwareService {
           s.tokens[q].forEach((p, j) => {
             if (p >= 0 && p <= LAST_TRACK && (START_INDEX[q] + p) % TRACK_LENGTH === abs) {
               s.tokens[q][j] = YARD;
-              captured = true;
               this.later(travel, () => this.emit({ type: 'CAPTURE', player: q, token: j, by: player }));
             }
           });
@@ -160,8 +159,7 @@ export class MockHardwareService {
       this.later(travel, () => this.declareWinner(player));
       return;
     }
-    const bonus = s.dice === 6 || captured || m.to === FINISH;
-    this.later(travel + 250, () => this.nextTurn(bonus));
+    this.later(travel + 250, () => this.nextTurn(bonusRoll(s.dice)));
   }
 
   nextTurn(bonus) {

@@ -1,9 +1,9 @@
 /*
  * Hardware communication layer.
  *
- * A browser cannot read FPGA pins. The real path is:
- *   FPGA --UART--> USB-serial --> bridge process on the PC --WebSocket--> this app
- * The bridge turns the FPGA's UART frames into the JSON messages below (one per WebSocket message).
+ * A browser cannot read FPGA pins. Two real paths:
+ *   FPGA --UART--> USB-serial --> this app (Web Serial, Chrome/Edge; frames decoded in fpgaProtocol.js)
+ *   FPGA --UART--> USB-serial --> bridge process on the PC --WebSocket--> this app (one JSON message each)
  *
  * Every service (mock or real) has the same interface:
  *   subscribe(fn) -> unsubscribe     fn receives every message
@@ -19,6 +19,7 @@
  *   { type: 'DICE', player, value }                  value 1..6
  *   { type: 'TURN', player }
  *   { type: 'VALID_MOVES', player, moves: [{ token, to }] }
+ *   { type: 'SELECT', player, token }                token previewed on the board (first button press)
  *   { type: 'MOVE', player, token, from, to }
  *   { type: 'CAPTURE', player, token, by }           player's token was sent back to its yard
  *   { type: 'STATUS', status }                       IDLE | ROLL | MOVE | GAME_OVER
@@ -29,6 +30,7 @@
  */
 import { PLAYERS, STATUS, YARD, FINISH } from '../game/gameConstants.js';
 import { MockHardwareService } from './mockHardwareService.js';
+import { parseFrames, snapshotMessages, stateMessage, RESET_BYTE } from './fpgaProtocol.js';
 
 const isPlayer = (p) => PLAYERS.includes(p);
 const isToken = (t) => Number.isInteger(t) && t >= 0 && t <= 3;
@@ -43,6 +45,7 @@ export function isValidMessage(m) {
     case 'DICE': return isPlayer(m.player) && isDice(m.value);
     case 'TURN': return isPlayer(m.player);
     case 'VALID_MOVES': return isPlayer(m.player) && isMoves(m.moves);
+    case 'SELECT': return isPlayer(m.player) && isToken(m.token);
     case 'MOVE': return isPlayer(m.player) && isToken(m.token) && isProgress(m.from) && isProgress(m.to);
     case 'CAPTURE': return isPlayer(m.player) && isToken(m.token) && isPlayer(m.by);
     case 'STATUS': return m.status in STATUS;
@@ -56,6 +59,7 @@ export function isValidMessage(m) {
         (m.dice == null || isDice(m.dice)) &&
         (m.winner == null || isPlayer(m.winner)) &&
         (m.moves == null || isMoves(m.moves)) &&
+        (m.selected == null || isToken(m.selected)) &&
         PLAYERS.every((p) => Array.isArray(m.tokens?.[p]) && m.tokens[p].length === 4 && m.tokens[p].every(isProgress))
       );
     default: return false;
@@ -124,6 +128,103 @@ export class WebSocketHardwareService {
   }
 }
 
+/** Talks to the board directly over its USB-UART. The browser asks once which serial port to use. */
+export class WebSerialHardwareService {
+  constructor() {
+    this.listeners = new Set();
+    this.port = null;
+    this.reader = null;
+    this.last = null;
+    this.beat = 0;
+    this.wanted = false;
+  }
+
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  emit(msg) {
+    this.listeners.forEach((fn) => fn(msg));
+  }
+
+  async connect() {
+    this.wanted = true;
+    this.emit({ type: 'LINK', status: 'connecting' });
+    try {
+      const [granted] = await navigator.serial.getPorts();
+      if (!this.wanted) return;
+      const port = granted ?? (await navigator.serial.requestPort()); // needs a click: Settings > Apply
+      await port.open({ baudRate: 115200 });
+      if (!this.wanted) return port.close();
+      this.port = port;
+    } catch {
+      this.emit({ type: 'LINK', status: 'closed' }); // no Web Serial, no port picked, or port busy
+      return;
+    }
+    this.emit({ type: 'LINK', status: 'open', board: 'Nexys A7 over USB serial' });
+    this.read();
+  }
+
+  async read() {
+    let buf = new Uint8Array(0);
+    this.last = null;
+    try {
+      this.reader = this.port.readable.getReader();
+      for (;;) {
+        const { value, done } = await this.reader.read();
+        if (done) break;
+        const joined = new Uint8Array(buf.length + value.length);
+        joined.set(buf);
+        joined.set(value, buf.length);
+        const { snapshots, rest } = parseFrames(joined);
+        buf = rest;
+        snapshots.forEach((s) => this.onSnapshot(s));
+      }
+    } catch {
+      // unplugged or cancelled by disconnect()
+    }
+    if (this.wanted) this.disconnect();
+  }
+
+  onSnapshot(s) {
+    const msgs = snapshotMessages(this.last, s);
+    this.last = s;
+    msgs.forEach((m) => this.emit(m));
+    if (!msgs.length && Date.now() - this.beat > 1000) {
+      this.beat = Date.now(); // ~460 identical frames a second become one heartbeat
+      this.emit({ type: 'HEARTBEAT' });
+    }
+  }
+
+  async disconnect() {
+    this.wanted = false;
+    const { port, reader } = this;
+    this.port = null;
+    this.reader = null;
+    this.emit({ type: 'LINK', status: 'closed' });
+    try {
+      await reader?.cancel();
+      reader?.releaseLock();
+      await port?.close();
+    } catch {
+      // already gone
+    }
+  }
+
+  async send(cmd) {
+    if (cmd?.type === 'GET_STATE' && this.last) this.emit(stateMessage(this.last));
+    if (cmd?.type !== 'RESET' || !this.port?.writable) return;
+    const writer = this.port.writable.getWriter();
+    try {
+      await writer.write(Uint8Array.of(RESET_BYTE));
+    } finally {
+      writer.releaseLock();
+    }
+  }
+}
+
 export function createHardwareService({ source, url }) {
+  if (source === 'serial') return new WebSerialHardwareService();
   return source === 'websocket' ? new WebSocketHardwareService(url) : new MockHardwareService();
 }

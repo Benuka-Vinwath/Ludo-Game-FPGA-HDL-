@@ -40,6 +40,13 @@ export default function SettingsModal({ open, settings, onSave, onClose }) {
                 </span>
               </label>
               <label className="radio">
+                <input type="radio" checked={draft.source === 'serial'} onChange={() => set('source', 'serial')} />
+                <span>
+                  <strong>USB serial (Nexys A7)</strong>
+                  <small>Real FPGA straight over its USB cable. Chrome or Edge; pick the board's COM port.</small>
+                </span>
+              </label>
+              <label className="radio">
                 <input type="radio" checked={draft.source === 'websocket'} onChange={() => set('source', 'websocket')} />
                 <span>
                   <strong>Serial bridge (WebSocket)</strong>

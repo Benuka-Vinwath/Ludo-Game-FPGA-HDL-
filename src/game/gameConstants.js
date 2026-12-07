@@ -20,7 +20,7 @@ export const LAST_TRACK = 50;
 export const FINISH = 56;
 
 export const START_INDEX = { red: 0, green: 13, blue: 26, yellow: 39 };
-export const SAFE_TRACK = [0, 8, 13, 21, 26, 34, 39, 47]; // start cells + star cells
+export const SAFE_TRACK = []; // our rules have no safe cells (see fpga/src/ludo_fsm.v)
 
 export const STATUS = {
   IDLE: 'IDLE',

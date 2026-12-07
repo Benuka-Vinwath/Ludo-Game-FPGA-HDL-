@@ -10,6 +10,7 @@ export const initialGameState = {
   dice: null, // { value, player, seq }
   tokens: freshTokens(),
   moves: [], // valid moves for the current player, as reported by the FPGA
+  selected: null, // token the current player is previewing (first button press)
   lastMove: null,
   captures: freshCaptures(),
   winner: null,
@@ -38,6 +39,7 @@ export function gameReducer(state, m) {
         currentPlayer: m.currentPlayer ?? null,
         tokens: m.tokens,
         moves: m.moves ?? [],
+        selected: m.selected ?? null,
         winner: m.winner ?? null,
         dice: m.dice ? { value: m.dice, player: m.currentPlayer, seq: state.seq + 1 } : null,
       };
@@ -45,16 +47,18 @@ export function gameReducer(state, m) {
     }
     case 'DICE': {
       const s = withLog(state, `${name(m.player)} rolled a ${m.value}`, m.player, m.at);
-      return { ...s, dice: { value: m.value, player: m.player, seq: s.seq }, moves: [] };
+      return { ...s, dice: { value: m.value, player: m.player, seq: s.seq }, moves: [], selected: null };
     }
     case 'TURN':
-      return withLog({ ...state, currentPlayer: m.player, moves: [] }, `${name(m.player)}'s turn`, m.player, m.at);
+      return withLog({ ...state, currentPlayer: m.player, moves: [], selected: null }, `${name(m.player)}'s turn`, m.player, m.at);
     case 'VALID_MOVES': {
       const s = { ...state, moves: m.moves };
       return m.moves.length ? s : withLog(s, `${name(m.player)} has no valid move`, m.player, m.at);
     }
+    case 'SELECT':
+      return { ...state, selected: m.token };
     case 'MOVE': {
-      let s = { ...state, tokens: setToken(state.tokens, m.player, m.token, m.to), moves: [], lastMove: m };
+      let s = { ...state, tokens: setToken(state.tokens, m.player, m.token, m.to), moves: [], selected: null, lastMove: m };
       const verb = m.from === YARD ? 'entered the board' : m.to === FINISH ? 'reached home' : `moved to ${m.to}`;
       s = withLog(s, `${name(m.player)} token ${m.token + 1} ${verb}`, m.player, m.at);
       if (m.to === FINISH) s.banner = { id: s.seq, color: m.player, text: `${name(m.player)} token home!` };

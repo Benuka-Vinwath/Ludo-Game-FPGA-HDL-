@@ -5,6 +5,7 @@ import { START_INDEX, PLAYERS, FINISH } from '../src/game/gameConstants.js';
 import { isValidMessage } from '../src/services/hardwareService.js';
 import { gameReducer, initialGameState } from '../src/hooks/useGameState.js';
 import { MockHardwareService } from '../src/services/mockHardwareService.js';
+import { parseFrames, snapshotMessages } from '../src/services/fpgaProtocol.js';
 
 // Board: 52 unique track cells, each step moves to an adjacent (or diagonal-corner) cell, 72 arm cells total.
 const keys = new Set(TRACK.map((c) => c.join(',')));
@@ -68,5 +69,32 @@ mock.roll(3);
 mock.move(3);
 assert.equal(mock.s.tokens.red[3], FINISH);
 mock.disconnect();
+
+// FPGA UART frames (layout in fpga/src/frame_tx.v): parse, reject corruption, and diff into UI messages.
+const frame = ({ gid = 1, status = 1, cur = 0, dice = 0, valid = 0, sel = 4, win = 4, q = {} }) => {
+  const f = [0xa5, gid, status, cur, dice, valid, sel, win, ...Array.from({ length: 16 }, (_, k) => q[k] ?? 0)];
+  f.push(f.slice(1).reduce((a, b) => a ^ b, 0));
+  return f;
+};
+const parse = (...frames) => parseFrames(Uint8Array.from(frames.flat())).snapshots;
+const roll = frame({ status: 2, cur: 0, dice: 6, valid: 0b0011, q: { 0: 11, 5: 18 } }); // red token 1 at progress 10, green token 2 on the board
+const pick = frame({ status: 2, cur: 0, dice: 6, valid: 0b0011, sel: 0, q: { 0: 11, 5: 18 } });
+const moved = frame({ status: 1, cur: 0, q: { 0: 17 } }); // red moved 6, green token 2 sent home: one FPGA clock
+const [a, b, c] = parse([0x00, 0x13], roll, pick, moved);
+assert.equal(parse(roll.map((x, i) => (i === 9 ? x ^ 1 : x))).length, 0, 'bad checksum rejected');
+const split = parseFrames(Uint8Array.from(roll.slice(0, 10)));
+assert.equal(split.snapshots.length, 0);
+assert.equal(split.rest.length, 10, 'partial frame kept for next chunk');
+assert.deepEqual(a.tokens.red, [10, -1, -1, -1]);
+assert.equal(a.tokens.green[1], 17);
+const first = snapshotMessages(null, a);
+assert.equal(first[0].type, 'STATE');
+assert.deepEqual(first[0].moves, [{ token: 0, to: 16 }, { token: 1, to: 0 }]);
+assert.deepEqual(snapshotMessages(a, b), [{ type: 'SELECT', player: 'red', token: 0 }]);
+const after = snapshotMessages(b, c).map((m) => m.type);
+assert.deepEqual(after, ['MOVE', 'CAPTURE', 'TURN', 'STATUS'], after.join());
+assert.deepEqual(snapshotMessages(c, c), []);
+assert.deepEqual(snapshotMessages(c, parse(frame({ gid: 2 }))[0]).map((m) => m.type), ['RESET', 'STATE']);
+[...first, ...snapshotMessages(a, b), ...snapshotMessages(b, c)].forEach((m) => assert.ok(isValidMessage(m), JSON.stringify(m)));
 
 console.log('selfcheck: all assertions passed');

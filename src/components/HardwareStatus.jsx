@@ -36,7 +36,7 @@ export default function HardwareStatus({ hw, gameStatus }) {
         <dt>FPGA board</dt>
         <dd>{hw.board ?? '—'}</dd>
         <dt>Interface</dt>
-        <dd className="mono">{hw.source === 'websocket' ? hw.url : 'Mock (in-browser)'}</dd>
+        <dd className="mono">{{ websocket: hw.url, serial: 'USB serial 115200' }[hw.source] ?? 'Mock (in-browser)'}</dd>
         <dt>Communication</dt>
         <dd>{link}</dd>
         <dt>Last update</dt>
